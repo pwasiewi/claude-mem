@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { localAllow } from '../../shared/local-allow.js';
 import type { Application } from 'express';
 import type { Database } from 'bun:sqlite';
 import type { RouteHandler } from '../../services/server/Server.js';
@@ -47,6 +48,11 @@ export class BetterAuthRoutes implements RouteHandler {
   constructor(private readonly getDatabase: () => Database) {}
 
   setupRoutes(app: Application): void {
+    // Privacy fork: the account/session routes belong to the server runtime. In
+    // the local worker they would run on the auth library's built-in default
+    // secret and create its tables in the memory database on the first request
+    // from anyone. Not mounted unless the environment names `server-api`.
+    if (!localAllow('server-api')) return;
     app.all('/api/auth/*splat', async (req, res, next) => {
       try {
         const handler = await getBetterAuthHandler(this.getDatabase());

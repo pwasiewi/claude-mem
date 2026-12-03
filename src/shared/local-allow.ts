@@ -16,9 +16,10 @@
  *   downloads    package and tool downloads by child processes (uvx for
  *                Chroma, `bun install` for plugin dependencies)
  *   installer    the worker starting the interactive installer in resume mode
+ *   server-api   the server runtime's /api/auth and /v1 routes inside the worker
  * Network destinations are a separate list, see local-egress-guard.ts.
  */
-export type LocalFeature = 'telemetry' | 'auto-update' | 'messages' | 'downloads' | 'installer';
+export type LocalFeature = 'telemetry' | 'auto-update' | 'messages' | 'downloads' | 'installer' | 'server-api';
 
 export function localAllow(feature: LocalFeature, env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.CLAUDE_MEM_LOCAL_ALLOW;

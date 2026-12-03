@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { localAllow } from '../../../shared/local-allow.js';
 import type { Application, Request, Response } from 'express';
 import type { Database } from 'bun:sqlite';
 import { z, type ZodTypeAny } from 'zod';
@@ -73,6 +74,11 @@ export class ServerV1Routes implements RouteHandler {
   constructor(private readonly options: ServerV1RoutesOptions) {}
 
   setupRoutes(app: Application): void {
+    // Privacy fork: the /v1 API is the server runtime's surface. The local worker
+    // does not mount it (nor /healthz, /v1/info) unless the environment names
+    // `server-api`; its key check also honours two env switches that would
+    // open it without a key.
+    if (!localAllow('server-api')) return;
     const readAuth = requireServerAuth(this.options.getDatabase, {
       authMode: this.options.authMode,
       allowLocalDevBypass: this.options.allowLocalDevBypass,
