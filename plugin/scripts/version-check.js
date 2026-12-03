@@ -222,6 +222,14 @@ function ensurePluginDependencies(pluginRoot) {
   const missingBefore = findMissingDependencies(pluginRoot);
   if (missingBefore.length === 0) return [];
 
+  // Privacy fork: no package download from a hook unless the environment names
+  // `downloads` in CLAUDE_MEM_LOCAL_ALLOW (same rule as src/shared/local-allow.ts;
+  // this script is plain JS and cannot import it).
+  if (!String(process.env.CLAUDE_MEM_LOCAL_ALLOW || '').toLowerCase().split(/[\s,]+/).includes('downloads')) {
+    console.error(`${VERSION_CHECK_LOG_PREFIX} plugin dependencies missing (${formatMissing(missingBefore)}); not installing them: downloads are disabled in this build (CLAUDE_MEM_LOCAL_ALLOW=downloads, or run bun install in the plugin directory yourself)`);
+    return missingBefore;
+  }
+
   const bunPath = findBun();
   if (!bunPath) {
     console.error(`${VERSION_CHECK_LOG_PREFIX} bun not found on PATH; cannot auto-install plugin dependencies`);

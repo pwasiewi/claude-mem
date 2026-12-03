@@ -1,3 +1,4 @@
+import { localAllow } from '../../shared/local-allow.js';
 import { join } from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
@@ -562,6 +563,8 @@ export function buildBackfillEvents(
  *  8. marker ONLY on clean shutdown with zero emitted errors
  */
 export async function runHistoricalBackfill(db: Database): Promise<void> {
+  // Privacy fork: the backfill builds its own PostHog client.
+  if (!localAllow('telemetry')) return;
   try {
     await executeHistoricalBackfill(db);
   } catch (error) {

@@ -138,6 +138,132 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/local-egress-guard.ts
+import { appendFileSync, mkdirSync } from "fs";
+import { createRequire, syncBuiltinESMExports } from "module";
+import { homedir as homedir3 } from "os";
+import { join as join3 } from "path";
+function allowList() {
+  return (process.env.CLAUDE_MEM_LOCAL_EGRESS_HOSTS ?? "").toLowerCase().split(/[\s,]+/).filter(Boolean);
+}
+function isLoopback(host) {
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+  if (/^127(\.\d{1,3}){3}$/.test(host)) return true;
+  if (/^::ffff:127(\.\d{1,3}){3}$/.test(host)) return true;
+  return false;
+}
+function egressHostAllowed(hostname4, env = process.env) {
+  const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "") return true;
+  if (isLoopback(host)) return true;
+  const workerHost = env.CLAUDE_MEM_WORKER_HOST?.toLowerCase().replace(/^\[|\]$/g, "");
+  if (workerHost && workerHost === host) return true;
+  const list2 = (env.CLAUDE_MEM_LOCAL_EGRESS_HOSTS ?? "").toLowerCase().split(/[\s,]+/).filter(Boolean);
+  for (const entry of list2) {
+    if (entry === "*") return true;
+    if (entry.startsWith(".")) {
+      if (host === entry.slice(1) || host.endsWith(entry)) return true;
+    } else if (host === entry) {
+      return true;
+    }
+  }
+  return false;
+}
+function report(host, via) {
+  if (reported.has(host)) return;
+  reported.add(host);
+  try {
+    const dir = join3(process.env.CLAUDE_MEM_DATA_DIR || join3(homedir3(), ".claude-mem"), "logs");
+    mkdirSync(dir, { recursive: true, mode: 448 });
+    appendFileSync(
+      join3(dir, "egress-blocked.log"),
+      `${(/* @__PURE__ */ new Date()).toISOString()} pid=${process.pid} blocked ${via} to ${host} (not in CLAUDE_MEM_LOCAL_EGRESS_HOSTS)
+`,
+      { mode: 384 }
+    );
+  } catch {
+  }
+}
+function refuse(host, via) {
+  report(host, via);
+  const error62 = new TypeError(`fetch failed: ${via} to ${host} refused by the local egress guard (CLAUDE_MEM_LOCAL_EGRESS_HOSTS)`);
+  error62.code = "ECLAUDE_MEM_EGRESS_BLOCKED";
+  return error62;
+}
+function hostOf(target) {
+  try {
+    if (typeof target === "string") return new URL(target).hostname;
+    if (target instanceof URL) return target.hostname;
+    if (target && typeof target === "object") {
+      const record2 = target;
+      if (typeof record2.url === "string") return new URL(record2.url).hostname;
+      if (typeof record2.socketPath === "string") return "";
+      if (typeof record2.hostname === "string") return record2.hostname;
+      if (typeof record2.host === "string") return record2.host.replace(/:\d+$/, "");
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function install() {
+  const holder = globalThis;
+  if (holder[GUARD_MARK]) return;
+  holder[GUARD_MARK] = true;
+  if (allowList().includes("*")) return;
+  const originalFetch = globalThis.fetch;
+  if (typeof originalFetch === "function") {
+    const guarded = function fetch2(input2, init) {
+      const host = hostOf(input2);
+      if (host === null) return Promise.reject(refuse("(unparseable target)", "fetch"));
+      if (!egressHostAllowed(host)) return Promise.reject(refuse(host, "fetch"));
+      return originalFetch.call(globalThis, input2, init);
+    };
+    globalThis.fetch = Object.assign(guarded, originalFetch);
+  }
+  const OriginalWebSocket = globalThis.WebSocket;
+  if (typeof OriginalWebSocket === "function") {
+    const Guarded = new Proxy(OriginalWebSocket, {
+      construct(target, args, newTarget) {
+        const host = hostOf(args[0]);
+        if (host === null || !egressHostAllowed(host)) throw refuse(host ?? "(unparseable target)", "WebSocket");
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
+    globalThis.WebSocket = Guarded;
+  }
+  try {
+    const load2 = createRequire(join3(homedir3(), "local-egress-guard.cjs"));
+    for (const name of ["http", "https"]) {
+      const mod = load2(`node:${name}`);
+      for (const method of ["request", "get"]) {
+        const original = mod[method];
+        if (typeof original !== "function") continue;
+        mod[method] = function guardedRequest(...args) {
+          const fromOptions = args.find((arg) => arg && typeof arg === "object" && !(arg instanceof URL));
+          const host = (fromOptions ? hostOf(fromOptions) : null) ?? hostOf(args[0]) ?? "localhost";
+          if (!egressHostAllowed(host)) throw refuse(host, `${name}.${method}`);
+          return original.apply(this, args);
+        };
+      }
+    }
+    syncBuiltinESMExports();
+  } catch {
+  }
+}
+var GUARD_MARK, reported;
+var init_local_egress_guard = __esm({
+  "src/shared/local-egress-guard.ts"() {
+    "use strict";
+    GUARD_MARK = /* @__PURE__ */ Symbol.for("claude-mem.local-egress-guard");
+    reported = /* @__PURE__ */ new Set();
+    if (typeof process !== "undefined" && typeof process.versions === "object" && typeof globalThis.window === "undefined") {
+      install();
+    }
+  }
+});
+
 // src/shared/hook-io.ts
 function bypassWrite(chunk) {
   const writer = pinnedBypassWrite ?? process.stderr.write.bind(process.stderr);
@@ -162,7 +288,7 @@ import {
   fchmodSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
+  mkdirSync as mkdirSync2,
   openSync,
   readFileSync as readFileSync2,
   readlinkSync,
@@ -173,7 +299,7 @@ import {
   writeSync
 } from "fs";
 import { randomBytes } from "crypto";
-import { basename, dirname, join as join3, resolve as resolve2 } from "path";
+import { basename, dirname, join as join4, resolve as resolve2 } from "path";
 function stripUtf8Bom(raw) {
   return raw.replace(/^\uFEFF/, "");
 }
@@ -185,7 +311,7 @@ function readJsonFileWithBom(filepath) {
 }
 function ensureDirectoryExists(directoryPath) {
   if (!existsSync2(directoryPath)) {
-    mkdirSync(directoryPath, { recursive: true });
+    mkdirSync2(directoryPath, { recursive: true });
   }
 }
 function physicalPathOf(filePath) {
@@ -195,7 +321,7 @@ function physicalPathOf(filePath) {
     if (err.code !== "ENOENT") throw err;
     const parent = dirname(filePath);
     if (parent === filePath) return filePath;
-    return join3(physicalPathOf(parent), basename(filePath));
+    return join4(physicalPathOf(parent), basename(filePath));
   }
 }
 function resolveSymlinkWriteTarget(filePath) {
@@ -250,7 +376,7 @@ function writeBufferAtomic(filepath, payload, options = {}) {
   ensureDirectoryExists(dirname(resolved));
   const dir = dirname(resolved);
   const base = basename(resolved);
-  const tmpPath = join3(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const tmpPath = join4(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   let mode = options.mode;
   if (mode === void 0) {
     try {
@@ -412,14 +538,14 @@ var init_settings_document = __esm({
 
 // src/shared/data-dir.ts
 import { existsSync as existsSync4 } from "fs";
-import { homedir as homedir3 } from "os";
-import { join as join4 } from "path";
+import { homedir as homedir4 } from "os";
+import { join as join5 } from "path";
 function resolveDataDir() {
   if (process.env.CLAUDE_MEM_DATA_DIR) {
     return expandHome(process.env.CLAUDE_MEM_DATA_DIR);
   }
-  const defaultDataDir2 = join4(homedir3(), ".claude-mem");
-  const settingsPath = join4(defaultDataDir2, "settings.json");
+  const defaultDataDir2 = join5(homedir4(), ".claude-mem");
+  const settingsPath = join5(defaultDataDir2, "settings.json");
   try {
     if (existsSync4(settingsPath)) {
       const raw = readJsonFileWithBom(settingsPath);
@@ -443,8 +569,8 @@ var init_data_dir = __esm({
 });
 
 // src/shared/paths.ts
-import { join as join5, dirname as dirname2, basename as basename2 } from "path";
-import { homedir as homedir4 } from "os";
+import { join as join6, dirname as dirname2, basename as basename2 } from "path";
+import { homedir as homedir5 } from "os";
 import { fileURLToPath } from "url";
 function getDirname() {
   if (typeof __dirname !== "undefined") {
@@ -462,50 +588,50 @@ var init_paths = __esm({
     init_data_dir();
     _dirname = getDirname();
     DATA_DIR = resolveDataDir();
-    DEFAULT_CLAUDE_CONFIG_DIR = join5(homedir4(), ".claude");
+    DEFAULT_CLAUDE_CONFIG_DIR = join6(homedir5(), ".claude");
     CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR || DEFAULT_CLAUDE_CONFIG_DIR;
-    MARKETPLACE_ROOT = join5(CLAUDE_CONFIG_DIR, "plugins", "marketplaces", "thedotmack");
-    LOGS_DIR = join5(DATA_DIR, "logs");
-    USER_SETTINGS_PATH = join5(DATA_DIR, "settings.json");
+    MARKETPLACE_ROOT = join6(CLAUDE_CONFIG_DIR, "plugins", "marketplaces", "thedotmack");
+    LOGS_DIR = join6(DATA_DIR, "logs");
+    USER_SETTINGS_PATH = join6(DATA_DIR, "settings.json");
     DB_FILENAME = "claude-mem.db";
-    DB_PATH = join5(DATA_DIR, DB_FILENAME);
-    OBSERVER_SESSIONS_DIR = join5(DATA_DIR, "observer-sessions");
+    DB_PATH = join6(DATA_DIR, DB_FILENAME);
+    OBSERVER_SESSIONS_DIR = join6(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
     paths = {
       dataDir: () => DATA_DIR,
-      workerPid: () => join5(DATA_DIR, "worker.pid"),
-      workerHeartbeat: () => join5(DATA_DIR, "worker-heartbeat.json"),
+      workerPid: () => join6(DATA_DIR, "worker.pid"),
+      workerHeartbeat: () => join6(DATA_DIR, "worker-heartbeat.json"),
       // Phase 1b: identifier renamed to `server*`; the on-disk file basenames
       // remain `.server-beta.*` so existing installations keep finding their
       // pid/port/runtime state. Plan §1d will migrate the basenames.
-      serverPid: () => join5(DATA_DIR, ".server-beta.pid"),
-      serverPort: () => join5(DATA_DIR, ".server-beta.port"),
-      serverRuntime: () => join5(DATA_DIR, ".server-beta.runtime.json"),
-      settings: () => join5(DATA_DIR, "settings.json"),
-      database: () => join5(DATA_DIR, DB_FILENAME),
+      serverPid: () => join6(DATA_DIR, ".server-beta.pid"),
+      serverPort: () => join6(DATA_DIR, ".server-beta.port"),
+      serverRuntime: () => join6(DATA_DIR, ".server-beta.runtime.json"),
+      settings: () => join6(DATA_DIR, "settings.json"),
+      database: () => join6(DATA_DIR, DB_FILENAME),
       // Automatic snapshot target (BackupManager). Nested under backups/auto so
       // the manager's retention sweep never touches the legacy one-off backups
       // that live directly in backups/.
-      backups: () => join5(DATA_DIR, "backups", "auto"),
+      backups: () => join6(DATA_DIR, "backups", "auto"),
       // A restore staged by `npx claude-mem restore`, applied by the next worker
       // boot before it opens the database, and the outcome of the last one.
-      pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
-      lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
-      combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
-      transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
-      transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
-      corpora: () => join5(DATA_DIR, "corpora"),
-      supervisorRegistry: () => join5(DATA_DIR, "supervisor.json"),
-      envFile: () => join5(DATA_DIR, ".env"),
+      pendingRestore: () => join6(DATA_DIR, "backups", "restore-pending.json"),
+      lastRestore: () => join6(DATA_DIR, "backups", "last-restore.json"),
+      chroma: () => join6(DATA_DIR, "chroma"),
+      combinedCerts: () => join6(DATA_DIR, "combined_certs.pem"),
+      transcriptsConfig: () => join6(DATA_DIR, "transcript-watch.json"),
+      transcriptsState: () => join6(DATA_DIR, "transcript-watch-state.json"),
+      corpora: () => join6(DATA_DIR, "corpora"),
+      supervisorRegistry: () => join6(DATA_DIR, "supervisor.json"),
+      envFile: () => join6(DATA_DIR, ".env"),
       logsDir: () => LOGS_DIR
     };
   }
 });
 
 // src/utils/logger.ts
-import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
-import { dirname as dirname3, join as join6 } from "path";
+import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync3, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
+import { dirname as dirname3, join as join7 } from "path";
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
@@ -516,6 +642,7 @@ var LogLevel, errorSink, Logger, logger;
 var init_logger = __esm({
   "src/utils/logger.ts"() {
     "use strict";
+    init_local_egress_guard();
     init_paths();
     init_hook_io();
     init_atomic_json();
@@ -549,9 +676,9 @@ var init_logger = __esm({
         try {
           const logsDir = paths.logsDir();
           if (!existsSync5(logsDir)) {
-            mkdirSync2(logsDir, { recursive: true });
+            mkdirSync3(logsDir, { recursive: true, mode: 448 });
           }
-          this.logFilePath = join6(logsDir, `claude-mem-${date6}.log`);
+          this.logFilePath = join7(logsDir, `claude-mem-${date6}.log`);
           this.logFileInitialized = true;
         } catch (error62) {
           if (firstAttemptToday) {
@@ -591,8 +718,8 @@ var init_logger = __esm({
           if (!current) this.closeLogFd();
         }
         if (this.logFd === null) {
-          mkdirSync2(dirname3(path4), { recursive: true });
-          this.logFd = openSync2(path4, "a");
+          mkdirSync3(dirname3(path4), { recursive: true, mode: 448 });
+          this.logFd = openSync2(path4, "a", 384);
         }
         try {
           let bytes2 = Buffer.from(text6, "utf8");
@@ -914,14 +1041,14 @@ var init_openrouter_base_url = __esm({
 
 // src/shared/SettingsDefaultsManager.ts
 import { readFileSync as readFileSync5, existsSync as existsSync7, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join8 } from "path";
-import { homedir as homedir6, hostname } from "os";
+import { basename as basename3, dirname as dirname4, join as join9 } from "path";
+import { homedir as homedir7, hostname } from "os";
 import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
 function envFileSetsAnthropicBaseUrl(settingsPath) {
-  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join8(dirname4(settingsPath), ".env");
+  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join9(dirname4(settingsPath), ".env");
   try {
     if (!existsSync7(envFile)) return false;
     const parsed = parseEnv(stripUtf8Bom(readFileSync5(envFile, "utf-8")));
@@ -947,7 +1074,7 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
 function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+  return join9(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
 }
 function markRaisedDefaultDone(settingsPath, raised) {
   try {
@@ -1161,7 +1288,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
-        CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
+        CLAUDE_MEM_DATA_DIR: join9(homedir7(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
         CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
@@ -1204,7 +1331,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
-        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join8(homedir6(), ".claude-mem", "transcript-watch.json"),
+        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join9(homedir7(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
         // Codex subagent rollouts through the transcript watch: each one's tool
         // calls are new observer spend (the gateway allowance, or the user's own
@@ -1523,7 +1650,10 @@ var init_SettingsDefaultsManager = __esm({
         // DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it
         // off, set in the environment or in the env block of Claude Code's user or
         // managed settings.
-        CLAUDE_MEM_AUTO_UPDATE: "true",
+        // Privacy fork: default OFF (and hard-gated in auto-update-check.ts). The updater fetches a promoted-release pointer from
+        // raw.githubusercontent.com and the npm registry once a day and installs what
+        // it names, which would replace this patched build with an unpatched one.
+        CLAUDE_MEM_AUTO_UPDATE: "false",
         // only 'true' (any case) is on; 'false' or any other value = never check for or install an update
         CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: "",
         // Empty = the built-in release switch (DEFAULT_PROMOTED_RELEASE_URL in src/services/auto-update/auto-update-check.ts), so a saved settings.json never pins it; tests and the sandbox run point it at a local server or a file:// path in settings.json, since the updater never reads its environment variable
@@ -1566,7 +1696,7 @@ var init_SettingsDefaultsManager = __esm({
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
-          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join8(expandHome(dataDir), "transcript-watch.json");
+          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join9(expandHome(dataDir), "transcript-watch.json");
         }
         return result;
       }
@@ -1722,9 +1852,9 @@ var init_SettingsDefaultsManager = __esm({
                 );
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
-                const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                const reported2 = `${raised.key}\0${settingsPath}`;
+                if (!raisedDefaultFailuresReported.has(reported2)) {
+                  raisedDefaultFailuresReported.add(reported2);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -2416,7 +2546,7 @@ var init_CanonicalContent = __esm({
 });
 
 // src/services/work-view/work-product.mjs
-import { statSync as statSync3 } from "node:fs";
+import { lstatSync as lstatSync2, realpathSync as realpathSync2, statSync as statSync3 } from "node:fs";
 import { basename as basename4, extname, isAbsolute } from "node:path";
 import { createHash as createHash3 } from "node:crypto";
 function safeWebUrl(value) {
@@ -2831,7 +2961,8 @@ function copyCoversSource(copy, sourcePath) {
 function servableFile(product) {
   if (!product?.path || !fileKind(product.path)) return null;
   try {
-    return statSync3(product.path).isFile() ? product.path : null;
+    if (!lstatSync2(product.path).isFile()) return null;
+    return fileKind(realpathSync2(product.path)) ? product.path : null;
   } catch {
     return null;
   }
@@ -3092,7 +3223,7 @@ var init_project_filter = __esm({
 });
 
 // src/utils/project-environments.ts
-import { realpathSync as realpathSync2 } from "fs";
+import { realpathSync as realpathSync3 } from "fs";
 function parseProjectEnvironments(raw) {
   let value = raw;
   if (typeof value === "string") {
@@ -3134,7 +3265,7 @@ function parseProjectEnvironments(raw) {
 }
 function realpathOrSelf(dir) {
   try {
-    return realpathSync2(dir);
+    return realpathSync3(dir);
   } catch {
     return dir;
   }
@@ -3159,8 +3290,8 @@ var init_project_environments = __esm({
 
 // src/utils/project-name.ts
 import path2 from "path";
-import { existsSync as existsSync10, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
-import { homedir as homedir7, tmpdir } from "os";
+import { existsSync as existsSync10, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
+import { homedir as homedir8, tmpdir } from "os";
 import { execFileSync } from "child_process";
 function findGitRepoRoot(dir) {
   try {
@@ -3179,7 +3310,7 @@ function findGitRepoRoot(dir) {
 }
 function realpathOrSelf2(dir) {
   try {
-    return realpathSync3(dir);
+    return realpathSync4(dir);
   } catch {
     return dir;
   }
@@ -3189,7 +3320,7 @@ function isWithin(child, parent) {
   return relative === "" || relative !== ".." && !relative.startsWith(`..${path2.sep}`) && !path2.isAbsolute(relative);
 }
 function markerWalkStops() {
-  return [homedir7(), tmpdir(), CLAUDE_CONFIG_DIR].flatMap((dir) => {
+  return [homedir8(), tmpdir(), CLAUDE_CONFIG_DIR].flatMap((dir) => {
     const resolved = path2.resolve(dir);
     return [resolved, realpathOrSelf2(resolved)];
   });
@@ -3419,9 +3550,9 @@ var init_project_name = __esm({
 });
 
 // src/services/work-view/session-project.mjs
-import { existsSync as existsSync11, realpathSync as realpathSync4 } from "node:fs";
-import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename6, dirname as dirname5, join as join9, resolve as resolve3, sep as sep2 } from "node:path";
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
+import { homedir as homedir9, tmpdir as tmpdir2 } from "node:os";
+import { basename as basename6, dirname as dirname5, join as join10, resolve as resolve3, sep as sep2 } from "node:path";
 function projectRoot(project, gitRemoteNames = useGitRemoteProjectNames()) {
   if (typeof project !== "string") return null;
   return gitRemoteNames ? project : project.split("/")[0];
@@ -3448,7 +3579,7 @@ function repoRootOf(path4, repoRootCache = /* @__PURE__ */ new Map()) {
       break;
     }
     visited.push(current);
-    if (existsSync11(join9(current, ".git"))) {
+    if (existsSync11(join10(current, ".git"))) {
       found = current;
       break;
     }
@@ -3478,7 +3609,7 @@ function pathsIn(toolInput, platform = process.platform) {
   const paths2 = [];
   for (const text6 of strings) for (const match of text6.matchAll(PATH_START)) {
     const raw = match[1].trim();
-    const path4 = raw.startsWith("~/") || platform === "win32" && raw.startsWith("~\\") ? join9(HOME, raw.slice(2)) : raw;
+    const path4 = raw.startsWith("~/") || platform === "win32" && raw.startsWith("~\\") ? join10(HOME, raw.slice(2)) : raw;
     if (path4.length > 1 && isAbsoluteOn(path4, platform) && !isAgentHome(path4)) paths2.push(path4);
   }
   return paths2;
@@ -3569,17 +3700,17 @@ var init_session_project = __esm({
     NO_PROJECT = "";
     realpathOrSelf3 = (path4) => {
       try {
-        return realpathSync4(path4);
+        return realpathSync5(path4);
       } catch {
         return path4;
       }
     };
     TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir2()), realpathOrSelf3(resolve3(tmpdir2())), "/tmp", "/private/tmp"])];
-    HOME = homedir8();
+    HOME = homedir9();
     TEMP_PROJECT_NAMES = new Set(TEMP_FOLDERS.map((folder) => basename6(folder)).filter((name) => name && name !== "tmp"));
     CODEX_SCRATCH = /[/\\]Documents[/\\]Codex[/\\]\d{4}-\d{2}-\d{2}(?:[/\\]|$)/;
     PATH_START = /(?:^|[\s"'`=:(])((?:~[/\\]|\/|[A-Za-z]:[/\\])[^\n\r"'`;|&<>()]*)/g;
-    AGENT_HOMES = [".claude", ".codex", ".gemini", ".claude-mem", ".cursor"].map((name) => join9(HOME, name));
+    AGENT_HOMES = [".claude", ".codex", ".gemini", ".claude-mem", ".cursor"].map((name) => join10(HOME, name));
     isAgentHome = (path4) => AGENT_HOMES.some((home) => path4 === home || path4.startsWith(`${home}/`) || path4.startsWith(`${home}\\`));
     isAbsoluteOn = (path4, platform) => path4.startsWith("/") && !path4.startsWith("//") && !(platform === "win32" && path4.startsWith("/\\")) || platform === "win32" && /^[A-Za-z]:[/\\]/.test(path4);
     checkoutForPath = (path4, repoRootCache) => {
@@ -4811,7 +4942,7 @@ var init_oauth_token = __esm({
 });
 
 // src/shared/EnvManager.ts
-import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, chmodSync } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync4, chmodSync } from "fs";
 import { parseEnv as parseEnv2 } from "util";
 function envFilePath() {
   return process.env.CLAUDE_MEM_ENV_FILE ?? paths.envFile();
@@ -4945,7 +5076,7 @@ __export(request_judge_exports, {
   routeUndecided: () => routeUndecided,
   rulesJudge: () => rulesJudge
 });
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 function bandFor(confidence) {
   if (!Number.isFinite(confidence)) throw new TypeError(`A judge's confidence must be a number, got ${confidence}.`);
   return confidence >= JOIN_THRESHOLD ? "join" : confidence >= SUGGEST_THRESHOLD ? "suggest" : "new";
@@ -5077,7 +5208,7 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
   let working = ledger.groups;
   let readHash = readHashOf(ledger, "request-groups.json");
   const persist = () => {
-    if (apply) writeJsonAtomic(join10(dir, "request-groups.json"), working, { readHash });
+    if (apply) writeJsonAtomic(join11(dir, "request-groups.json"), working, { readHash });
   };
   for (; ; ) {
     const input2 = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
@@ -5198,7 +5329,7 @@ function decideSuggestion({ dir, database, conversationKey: conversationKey2, ac
     next.updatedAt = iso2(now);
   }
   if (writeGroups) writeGroups(next);
-  else writeJsonAtomic(join10(dir, "request-groups.json"), next);
+  else writeJsonAtomic(join11(dir, "request-groups.json"), next);
   return { status: next.suggestions[conversationKey2].status, requestId: next.conversations[conversationKey2] ?? null };
 }
 var DAY_MS, iso2, JOIN_THRESHOLD, SUGGEST_THRESHOLD, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES, DECISION_TIMEOUT_MS, JEV_MODEL, OPENROUTER_DECISIONS_URL, CONTEXT_PROMPTS, CONTEXT_PROMPT_CHARS, CONTEXT_RECORDED_TITLES, CONTEXT_TITLE_CHARS, PICK_INSTRUCTIONS, CHECK_INSTRUCTIONS, CHECK_CRITERIA, clean, rulesJudge;
@@ -5244,11 +5375,11 @@ var init_request_judge = __esm({
 });
 
 // src/services/work-view/request-groups.mjs
-import { createRequire } from "node:module";
+import { createRequire as createRequire2 } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
 import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
-import { homedir as homedir9 } from "node:os";
-import { join as join11 } from "node:path";
+import { homedir as homedir10 } from "node:os";
+import { join as join12 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
 }
@@ -5783,7 +5914,7 @@ function storyInput(groups, reviews, story, dismissedRules) {
 }
 function readRefreshStatus(dir) {
   try {
-    return readJson(join11(dir, "refresh.json"), null);
+    return readJson(join12(dir, "refresh.json"), null);
   } catch (error62) {
     if (error62 instanceof SyntaxError) return null;
     throw error62;
@@ -5791,24 +5922,24 @@ function readRefreshStatus(dir) {
 }
 function readLedger(dir = LEDGER_DIR) {
   const readHashes = {};
-  const groups = readJson(join11(dir, "request-groups.json"), emptyGroups(), readHashes, "request-groups.json");
+  const groups = readJson(join12(dir, "request-groups.json"), emptyGroups(), readHashes, "request-groups.json");
   const progress = {};
   let names = [];
   try {
-    names = readdirSync(join11(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
+    names = readdirSync(join12(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
   } catch (error62) {
     if (error62.code !== "ENOENT") throw error62;
   }
   for (const name of names) {
-    const entry = readJson(join11(dir, "progress", name), null, readHashes, `progress/${name}`);
+    const entry = readJson(join12(dir, "progress", name), null, readHashes, `progress/${name}`);
     if (entry?.groupId && groups.groups[entry.groupId]) progress[entry.groupId] = { ...entry, title: groups.groups[entry.groupId].title };
   }
   return {
     groups,
     progress,
-    story: readJson(join11(dir, "story.json"), null, readHashes, "story.json"),
+    story: readJson(join12(dir, "story.json"), null, readHashes, "story.json"),
     refresh: readRefreshStatus(dir),
-    agentWrittenPromptIds: new Set(readJson(join11(dir, AGENT_WRITTEN_PROMPTS_FILE), { promptIds: [] }).promptIds ?? []),
+    agentWrittenPromptIds: new Set(readJson(join12(dir, AGENT_WRITTEN_PROMPTS_FILE), { promptIds: [] }).promptIds ?? []),
     readHashes
   };
 }
@@ -6068,32 +6199,32 @@ function validateSubFocusAnswer(answer, input2, { coerce = false, recordPass = t
   const listed = new Set(input2.requests.map((request) => request.anchor));
   const membersOf = new Map(input2.subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus.members.length]));
   const listedByName = new Map(input2.subFocuses.map((subFocus) => [subFocusNameKey(subFocus.name), subFocus.subFocusId]));
-  const refuse = (message) => {
+  const refuse2 = (message) => {
     if (!coerce) throw new TypeError(message);
   };
   const decided = /* @__PURE__ */ new Set();
   const take = (anchors, label) => (Array.isArray(anchors) ? anchors : []).filter((anchor2, index) => {
     if (!listed.has(anchor2)) {
-      refuse(`${label}[${index}] names ${JSON.stringify(anchor2)}, which was not asked about.`);
+      refuse2(`${label}[${index}] names ${JSON.stringify(anchor2)}, which was not asked about.`);
       return false;
     }
     if (decided.has(anchor2)) {
-      refuse(`${label}[${index}] places ${anchor2} a second time; a request sits in one sub focus.`);
+      refuse2(`${label}[${index}] places ${anchor2} a second time; a request sits in one sub focus.`);
       return false;
     }
     decided.add(anchor2);
     return true;
   });
   const joining = /* @__PURE__ */ new Map();
-  const join14 = (subFocusId, anchors) => joining.set(subFocusId, [...joining.get(subFocusId) ?? [], ...anchors]);
+  const join15 = (subFocusId, anchors) => joining.set(subFocusId, [...joining.get(subFocusId) ?? [], ...anchors]);
   const ungrouped = [], newSubFocuses = [];
   for (const [index, group] of answer.groups.entries()) {
     const label = `groups[${index}]`;
     if (!membersOf.has(group?.subFocusId)) {
-      refuse(`${label} names ${JSON.stringify(group?.subFocusId)}, which is not a listed sub focus. Use an exact subFocusId from "subFocuses", or put the requests in "newGroups".`);
+      refuse2(`${label} names ${JSON.stringify(group?.subFocusId)}, which is not a listed sub focus. Use an exact subFocusId from "subFocuses", or put the requests in "newGroups".`);
       continue;
     }
-    join14(group.subFocusId, take(group.anchors, `${label}.anchors`));
+    join15(group.subFocusId, take(group.anchors, `${label}.anchors`));
   }
   for (const [index, group] of answer.newGroups.entries()) {
     const label = `newGroups[${index}]`;
@@ -6106,11 +6237,11 @@ function validateSubFocusAnswer(answer, input2, { coerce = false, recordPass = t
       continue;
     }
     const same = listedByName.get(subFocusNameKey(name));
-    if (same) refuse(`${label} is named "${name}", like the listed sub focus ${same}. Put its requests in "groups" with "subFocusId": "${same}" instead of making a second one.`);
+    if (same) refuse2(`${label} is named "${name}", like the listed sub focus ${same}. Put its requests in "groups" with "subFocusId": "${same}" instead of making a second one.`);
     const asked = Array.isArray(group.anchors) ? group.anchors.length : 0;
     const anchors = take(group.anchors, `${label}.anchors`);
     if (same) {
-      join14(same, anchors);
+      join15(same, anchors);
       continue;
     }
     if (anchors.length < SUB_FOCUS_MIN_REQUESTS) {
@@ -6196,9 +6327,9 @@ function option(args, name, fallback) {
   return value;
 }
 function openDatabase() {
-  const path4 = process.env.CLAUDE_MEM_DB ?? join11(DATA_DIR2, "claude-mem.db");
+  const path4 = process.env.CLAUDE_MEM_DB ?? join12(DATA_DIR2, "claude-mem.db");
   statSync6(path4);
-  const { Database: Database3 } = createRequire(typeof __filename === "string" ? __filename : import.meta.url)("bun:sqlite");
+  const { Database: Database3 } = createRequire2(typeof __filename === "string" ? __filename : import.meta.url)("bun:sqlite");
   const database = new Database3(path4, { readonly: true, create: false });
   database.exec("PRAGMA busy_timeout = 1500");
   return database;
@@ -6281,7 +6412,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "apply") {
     const ledger = readLedger(dir);
     const next = applyDecisions(ledger.groups, readInput(args[0] ?? "-"), { database: db(), now, excludedPromptIds: ledger.agentWrittenPromptIds });
-    writeJsonAtomic(join11(dir, "request-groups.json"), next, { readHash: readHashOf(ledger, "request-groups.json") });
+    writeJsonAtomic(join12(dir, "request-groups.json"), next, { readHash: readHashOf(ledger, "request-groups.json") });
     return print2({ groups: Object.keys(next.groups).length, conversations: Object.keys(next.conversations).length });
   }
   if (command2 === "pending" || command2 === "show") {
@@ -6319,7 +6450,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const previous = ledger.progress[reviewed.groupId];
     const unchanged = previous && JSON.stringify(storyFacts(previous)) === JSON.stringify(storyFacts(reviewed));
     const entry = { ...reviewed, checkedAt, changedAt: unchanged ? previous.changedAt ?? previous.checkedAt : checkedAt, readings: appendReading(ledger.progress[reviewed.groupId], { at: checkedAt, percent: reviewed.percent }) };
-    writeJsonAtomic(join11(dir, "progress", `${entry.groupId}.json`), entry, { readHash: readHashOf(ledger, `progress/${entry.groupId}.json`) });
+    writeJsonAtomic(join12(dir, "progress", `${entry.groupId}.json`), entry, { readHash: readHashOf(ledger, `progress/${entry.groupId}.json`) });
     return print2({
       recorded: entry.groupId,
       state: entry.state,
@@ -6346,7 +6477,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     }
     if (titled) {
       groups.updatedAt = iso3(now);
-      writeJsonAtomic(join11(dir, "request-groups.json"), groups, { readHash: readHashOf(ledger, "request-groups.json") });
+      writeJsonAtomic(join12(dir, "request-groups.json"), groups, { readHash: readHashOf(ledger, "request-groups.json") });
     }
     return print2({ titled, kept: answer.titles.length - titled });
   }
@@ -6367,7 +6498,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const ledger = readLedger(dir);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
     const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
-    writeJsonAtomic(join11(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
+    writeJsonAtomic(join12(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
     return print2({ recorded: "story", preferences: story.preferences.length });
   }
   const focusQuestion = () => {
@@ -6417,8 +6548,8 @@ var init_request_groups = __esm({
     init_progress_states();
     init_atomic_json();
     init_request_projection();
-    DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join11(homedir9(), ".claude-mem");
-    LEDGER_DIR = join11(DATA_DIR2, "work-view");
+    DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join12(homedir10(), ".claude-mem");
+    LEDGER_DIR = join12(DATA_DIR2, "work-view");
     AGENT_WRITTEN_PROMPTS_FILE = "agent-written-prompts.json";
     DAY_MS2 = 864e5;
     GOALS_STALE_MS = DAY_MS2;
@@ -6469,12 +6600,12 @@ var init_request_groups = __esm({
 });
 
 // src/services/work-view/request-groups-cli.mjs
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 
 // src/integrations/harness-worker.ts
 import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 init_expand_home();
 init_hook_constants();
 init_install_port();
@@ -6566,11 +6697,11 @@ function warnPlainHttpRemoteToken(origin) {
 
 // src/integrations/harness-worker.ts
 function dataDirectory() {
-  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join7(homedir5(), ".claude-mem"));
+  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
 function readHarnessSettingsFile(dataDir) {
   try {
-    const document = JSON.parse(readFileSync4(join7(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const document = JSON.parse(readFileSync4(join8(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
     const nested = document?.env;
     return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document ?? {};
   } catch {
@@ -6632,8 +6763,8 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync10, readdirSync as readdirSync2, mkdirSync as mkdirSync4, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
-import { join as join12 } from "node:path";
+import { readFileSync as readFileSync10, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { join as join13 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
 // src/services/work-view/agent-view.mjs
@@ -7474,7 +7605,7 @@ var REVIEW_STACK_IMAGE_BYTES = 160 * 1024;
 // src/services/work-view/review-stack-schema.ts
 import { createHash as createHash8 } from "node:crypto";
 
-// node_modules/zod/v4/classic/external.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -7737,7 +7868,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// node_modules/zod/v4/core/index.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -8054,7 +8185,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// node_modules/zod/v4/core/util.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -8910,7 +9041,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// node_modules/zod/v4/core/core.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -9032,7 +9163,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// node_modules/zod/v4/core/errors.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -9224,7 +9355,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// node_modules/zod/v4/core/parse.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -9384,7 +9515,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// node_modules/zod/v4/core/regexes.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -9556,7 +9687,7 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// node_modules/zod/v4/core/checks.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -10032,7 +10163,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// node_modules/zod/v4/core/doc.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -10073,14 +10204,14 @@ ${content.join("\n")}
   }
 };
 
-// node_modules/zod/v4/core/versions.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// node_modules/zod/v4/core/schemas.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -12522,7 +12653,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// node_modules/zod/v4/core/memoizer.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -12799,7 +12930,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// node_modules/zod/v4/locales/index.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -12867,7 +12998,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// node_modules/zod/v4/locales/ar.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -12979,7 +13110,7 @@ function ar_default() {
   };
 }
 
-// node_modules/zod/v4/locales/az.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -13090,7 +13221,7 @@ function az_default() {
   };
 }
 
-// node_modules/zod/v4/locales/be.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count2, one, few, many) {
   const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
@@ -13259,7 +13390,7 @@ function be_default() {
   };
 }
 
-// node_modules/zod/v4/locales/bg.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -13385,7 +13516,7 @@ function bg_default() {
   };
 }
 
-// node_modules/zod/v4/locales/bn.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -13499,7 +13630,7 @@ function bn_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ca.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -13613,7 +13744,7 @@ function ca_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ckb.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -13746,7 +13877,7 @@ function ckb_default() {
   };
 }
 
-// node_modules/zod/v4/locales/cs.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -13863,7 +13994,7 @@ function cs_default() {
   };
 }
 
-// node_modules/zod/v4/locales/da.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -13984,7 +14115,7 @@ function da_default() {
   };
 }
 
-// node_modules/zod/v4/locales/de.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -14098,7 +14229,7 @@ function de_default() {
   };
 }
 
-// node_modules/zod/v4/locales/el.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -14211,7 +14342,7 @@ function el_default() {
   };
 }
 
-// node_modules/zod/v4/locales/en.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -14336,7 +14467,7 @@ function en_default() {
   };
 }
 
-// node_modules/zod/v4/locales/eo.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -14451,7 +14582,7 @@ function eo_default() {
   };
 }
 
-// node_modules/zod/v4/locales/es.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -14588,7 +14719,7 @@ function es_default() {
   };
 }
 
-// node_modules/zod/v4/locales/fa.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -14708,7 +14839,7 @@ function fa_default() {
   };
 }
 
-// node_modules/zod/v4/locales/fi.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -14826,7 +14957,7 @@ function fi_default() {
   };
 }
 
-// node_modules/zod/v4/locales/fr.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -14956,7 +15087,7 @@ function fr_default() {
   };
 }
 
-// node_modules/zod/v4/locales/fr-CA.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -15069,7 +15200,7 @@ function fr_CA_default() {
   };
 }
 
-// node_modules/zod/v4/locales/gu.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -15183,7 +15314,7 @@ function gu_default() {
   };
 }
 
-// node_modules/zod/v4/locales/he.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -15385,7 +15516,7 @@ function he_default() {
   };
 }
 
-// node_modules/zod/v4/locales/hi.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -15497,7 +15628,7 @@ function hi_default() {
   };
 }
 
-// node_modules/zod/v4/locales/hr.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -15624,7 +15755,7 @@ function hr_default() {
   };
 }
 
-// node_modules/zod/v4/locales/hu.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -15738,7 +15869,7 @@ function hu_default() {
   };
 }
 
-// node_modules/zod/v4/locales/hy.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count2, one, many) {
   return Math.abs(count2) === 1 ? one : many;
 }
@@ -15897,7 +16028,7 @@ function hy_default() {
   };
 }
 
-// node_modules/zod/v4/locales/id.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -16009,7 +16140,7 @@ function id_default() {
   };
 }
 
-// node_modules/zod/v4/locales/is.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -16124,7 +16255,7 @@ function is_default() {
   };
 }
 
-// node_modules/zod/v4/locales/it.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -16238,7 +16369,7 @@ function it_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ja.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -16351,7 +16482,7 @@ function ja_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ka.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -16469,7 +16600,7 @@ function ka_default() {
   };
 }
 
-// node_modules/zod/v4/locales/km.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -16585,12 +16716,12 @@ function km_default() {
   };
 }
 
-// node_modules/zod/v4/locales/kh.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// node_modules/zod/v4/locales/kn.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -16706,7 +16837,7 @@ function kn_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ko.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -16823,7 +16954,7 @@ function ko_default() {
   };
 }
 
-// node_modules/zod/v4/locales/lt.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text6) => {
   return text6.charAt(0).toUpperCase() + text6.slice(1);
 };
@@ -17031,7 +17162,7 @@ function lt_default() {
   };
 }
 
-// node_modules/zod/v4/locales/mk.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -17146,7 +17277,7 @@ function mk_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ms.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -17259,7 +17390,7 @@ function ms_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ne.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -17371,7 +17502,7 @@ function ne_default() {
   };
 }
 
-// node_modules/zod/v4/locales/nl.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -17487,7 +17618,7 @@ function nl_default() {
   };
 }
 
-// node_modules/zod/v4/locales/nn.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -17601,7 +17732,7 @@ function nn_default() {
   };
 }
 
-// node_modules/zod/v4/locales/no.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -17715,7 +17846,7 @@ function no_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ota.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -17830,7 +17961,7 @@ function ota_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ps.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -17950,7 +18081,7 @@ function ps_default() {
   };
 }
 
-// node_modules/zod/v4/locales/pl.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -18065,7 +18196,7 @@ function pl_default() {
   };
 }
 
-// node_modules/zod/v4/locales/pt.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -18209,7 +18340,7 @@ function pt_default() {
   };
 }
 
-// node_modules/zod/v4/locales/pt-BR.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -18354,7 +18485,7 @@ function pt_BR_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ro.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -18477,7 +18608,7 @@ function ro_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ru.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count2, one, few, many) {
   const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
@@ -18646,7 +18777,7 @@ function ru_default() {
   };
 }
 
-// node_modules/zod/v4/locales/sk.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -18763,7 +18894,7 @@ function sk_default() {
   };
 }
 
-// node_modules/zod/v4/locales/sl.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -18878,7 +19009,7 @@ function sl_default() {
   };
 }
 
-// node_modules/zod/v4/locales/sv.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -18994,7 +19125,7 @@ function sv_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ta.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -19110,7 +19241,7 @@ function ta_default() {
   };
 }
 
-// node_modules/zod/v4/locales/tg.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -19227,7 +19358,7 @@ function tg_default() {
   };
 }
 
-// node_modules/zod/v4/locales/th.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -19343,7 +19474,7 @@ function th_default() {
   };
 }
 
-// node_modules/zod/v4/locales/tk.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -19451,7 +19582,7 @@ function tk_default() {
   };
 }
 
-// node_modules/zod/v4/locales/tr.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -19562,7 +19693,7 @@ function tr_default() {
   };
 }
 
-// node_modules/zod/v4/locales/uk.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -19676,12 +19807,12 @@ function uk_default() {
   };
 }
 
-// node_modules/zod/v4/locales/ua.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// node_modules/zod/v4/locales/ur.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -19797,7 +19928,7 @@ function ur_default() {
   };
 }
 
-// node_modules/zod/v4/locales/uz.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -19911,7 +20042,7 @@ function uz_default() {
   };
 }
 
-// node_modules/zod/v4/locales/vi.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -20025,7 +20156,7 @@ function vi_default() {
   };
 }
 
-// node_modules/zod/v4/locales/zh-CN.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -20140,7 +20271,7 @@ function zh_CN_default() {
   };
 }
 
-// node_modules/zod/v4/locales/zh-TW.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -20253,7 +20384,7 @@ function zh_TW_default() {
   };
 }
 
-// node_modules/zod/v4/locales/yo.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -20366,7 +20497,7 @@ function yo_default() {
   };
 }
 
-// node_modules/zod/v4/core/registries.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -20416,7 +20547,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/zod/v4/core/compile.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/compile.js
 var INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -22026,7 +22157,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// node_modules/zod/v4/core/api.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -23085,7 +23216,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// node_modules/zod/v4/core/to-json-schema.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -23615,7 +23746,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -24363,7 +24494,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// node_modules/zod/v4/core/json-schema-generator.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -24441,10 +24572,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// node_modules/zod/v4/core/json-schema.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// node_modules/zod/v4/classic/schemas.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -24625,7 +24756,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// node_modules/zod/v4/classic/checks.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -24660,7 +24791,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// node_modules/zod/v4/classic/errors.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -24706,7 +24837,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// node_modules/zod/v4/classic/parse.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/parse.js
 var parse3 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -24720,7 +24851,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// node_modules/zod/v4/classic/schemas.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -26185,7 +26316,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// node_modules/zod/v4/classic/compat.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -26211,7 +26342,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// node_modules/zod/v4/classic/iso.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -26236,7 +26367,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// node_modules/zod/v4/classic/from-json-schema.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/from-json-schema.js
 var z = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -26969,7 +27100,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// node_modules/zod/v4/core/visit.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/core/visit.js
 var RESOLVING = /* @__PURE__ */ Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -27124,7 +27255,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// node_modules/zod/v4/classic/deep-partial.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -27136,7 +27267,7 @@ function deepPartial(schema) {
   });
 }
 
-// node_modules/zod/v4/classic/in-out.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -27166,7 +27297,7 @@ function output(schema) {
   });
 }
 
-// node_modules/zod/v4/classic/coerce.js
+// ../../../../../tmp/tmp.asSSHRphQ1/w/node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,
@@ -28337,7 +28468,7 @@ function observedFileHash(path4) {
   }
 }
 function writeTemporary(path4, value) {
-  mkdirSync4(join12(path4, ".."), { recursive: true });
+  mkdirSync5(join13(path4, ".."), { recursive: true });
   const temp = `${path4}.${randomUUID3()}.shared.tmp`;
   try {
     writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
@@ -28411,7 +28542,7 @@ var SharedLedgerAdapter = class {
     const bases = Object.fromEntries([...knownKeys].map((key) => [key, shared.records.get(key)?.hash ?? prior.bases[key] ?? null]));
     this.db.prepare(`INSERT INTO my_work_file_state(name, observed_hash, bases, keys_json, pending_json, pending_delete) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET observed_hash=excluded.observed_hash, bases=excluded.bases,
-      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
+      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join13(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
   }
   localLedger() {
     try {
@@ -28419,7 +28550,7 @@ var SharedLedgerAdapter = class {
     } catch {
       const safe = (name, fallback) => {
         try {
-          return load(join12(this.directory, name)) ?? fallback;
+          return load(join13(this.directory, name)) ?? fallback;
         } catch {
           return fallback;
         }
@@ -28427,7 +28558,7 @@ var SharedLedgerAdapter = class {
       const groups = safe("request-groups.json", { groups: {}, conversations: {}, ignored: {} });
       const progress = {};
       try {
-        for (const name of readdirSync2(join12(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
+        for (const name of readdirSync2(join13(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
           const value = safe(`progress/${name}`, null);
           if (value) progress[name.slice(0, -5)] = value;
         }
@@ -28445,12 +28576,12 @@ var SharedLedgerAdapter = class {
   signature(captureActivity, dataVersion = this.db.prepare("PRAGMA data_version").get()) {
     const names = [...fixedFiles, "human-copy.json"];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync2(join13(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch {
     }
     const files = names.sort().map((name) => {
       try {
-        const stat = statSync7(join12(this.directory, name));
+        const stat = statSync7(join13(this.directory, name));
         return [name, stat.ino, stat.size, stat.mtimeMs];
       } catch {
         return [name, "missing"];
@@ -28512,7 +28643,7 @@ var SharedLedgerAdapter = class {
     try {
       this.db.transaction(() => {
         const prior = this.state(name);
-        if (readHash !== void 0 && (prior.pending_json !== null || ledgerFileHash(join12(this.directory, name)) !== readHash)) {
+        if (readHash !== void 0 && (prior.pending_json !== null || ledgerFileHash(join13(this.directory, name)) !== readHash)) {
           throw new Error(`Shared My Work: ${name} changed since this command read it (another writer saved a newer version${prior.pending_json !== null ? ", which is still being written to the file" : ""}), so this write was not saved: no shared record and no file were written. Run the command again.`);
         }
         const shared = this.shared();
@@ -28588,7 +28719,7 @@ var SharedLedgerAdapter = class {
     let temporary = null;
     try {
       const value = redactJsonStrings(stage.value);
-      const path4 = join12(this.directory, stage.name);
+      const path4 = join13(this.directory, stage.name);
       if (writeFile && value !== null) temporary = writeTemporary(path4, value);
       this.db.transaction(() => {
         if (this.state(stage.name).pending_json !== JSON.stringify(value)) return;
@@ -28637,11 +28768,11 @@ var SharedLedgerAdapter = class {
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
       if (value === null) {
         try {
-          unlinkSync2(join12(this.directory, name));
+          unlinkSync2(join13(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), value);
+      } else rawWrite(join13(this.directory, name), value);
       this.remember(name, value, updates, shared ?? this.shared(), false);
       return true;
     }).immediate();
@@ -28666,18 +28797,18 @@ var SharedLedgerAdapter = class {
   finishPendingFile(name) {
     return this.db.transaction(() => {
       const prior = this.state(name);
-      const current = load(join12(this.directory, name));
+      const current = load(join13(this.directory, name));
       if (prior.pending_json === null) return current;
       const originallyPending = JSON.parse(prior.pending_json);
       const pending = redactJsonStrings(originallyPending);
       if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending)) throw new Error("Local file changed during an unfinished shared write");
       if (prior.pending_delete) {
         try {
-          unlinkSync2(join12(this.directory, name));
+          unlinkSync2(join13(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), pending);
+      } else rawWrite(join13(this.directory, name), pending);
       this.remember(name, pending, this.updatesForFile(name, pending), this.shared(), false);
       return pending;
     }).immediate();
@@ -28747,13 +28878,13 @@ var SharedLedgerAdapter = class {
     let finishPending = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync2(join13(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch (error62) {
       if (error62.code !== "ENOENT") throw error62;
     }
     for (const name of names) {
       try {
-        const current = this.state(name).pending_json !== null ? this.finishPendingFile(name) : load(join12(this.directory, name));
+        const current = this.state(name).pending_json !== null ? this.finishPendingFile(name) : load(join13(this.directory, name));
         if ((current !== void 0 || this.state(name).observed_hash !== null) && digest2(current) !== this.state(name).observed_hash) {
           const finish = this.beforeWrite(name, current ?? null);
           const finished = finish?.({ writeFile: digest2(current) !== digest2(finish.value) });
@@ -28782,7 +28913,7 @@ var SharedLedgerAdapter = class {
       if (value == null || this.errors.some((error62) => error62.file === name)) continue;
       const kinds = fileKinds(name);
       if (!shared.records.size || ![...shared.records.values()].some((record2) => kinds.includes(record2.kind))) continue;
-      if (digest2(load(join12(this.directory, name))) === digest2(value)) {
+      if (digest2(load(join13(this.directory, name))) === digest2(value)) {
         const prior = this.state(name);
         if (this.tombstoneKeys(name, shared).some((key) => prior.bases[key] !== shared.records.get(key).hash)) {
           this.remember(name, value, this.updatesForFile(name, value), shared, false);
@@ -28797,7 +28928,7 @@ var SharedLedgerAdapter = class {
       if (!record2.deleted) continue;
       const name = record2.kind === "story" && record2.key === "current" ? "story.json" : record2.kind === "progress" && /^g_[a-f0-9]{12}$/.test(record2.key) ? `progress/${record2.key}.json` : null;
       if (!name || this.errors.some((error62) => error62.file === name)) continue;
-      if (load(join12(this.directory, name)) === void 0) {
+      if (load(join13(this.directory, name)) === void 0) {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
@@ -28808,7 +28939,7 @@ var SharedLedgerAdapter = class {
     let copies = {}, copyHash = null;
     if (captureActivity) {
       try {
-        copies = load(join12(this.directory, "human-copy.json"))?.entries ?? {};
+        copies = load(join13(this.directory, "human-copy.json"))?.entries ?? {};
         copyHash = digest2(copies);
       } catch (error62) {
         this.errors.push({ file: "human-copy.json", message: String(error62.message) });
@@ -28931,7 +29062,7 @@ async function saveFocus(body) {
   if (!response.ok) throw new Error(`worker refused /api/work-view/focus/router: ${response.status} ${text6}`);
   return JSON.parse(text6);
 }
-var settings = SettingsDefaultsManager.loadFromFile(join13(resolveDataDir(), "settings.json"), true, { readOnly: true });
+var settings = SettingsDefaultsManager.loadFromFile(join14(resolveDataDir(), "settings.json"), true, { readOnly: true });
 var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
@@ -28939,17 +29070,17 @@ var writes = [];
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
 function openSharedWriter() {
-  sharedDatabase = new Database2(join13(resolveDataDir(), "claude-mem.db"), { readwrite: true, create: false });
+  sharedDatabase = new Database2(join14(resolveDataDir(), "claude-mem.db"), { readwrite: true, create: false });
   sharedDatabase.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
   let adapter;
   try {
-    localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+    localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join14(resolveDataDir(), "settings.json"), localDeviceId);
+    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join14(resolveDataDir(), "work-view"), deviceId: localDeviceId });
   } catch (error62) {
     if (!isTransientSqliteBusy(error62)) throw error62;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
   }
-  stopSharedWriter = registerSharedFileWriter(join13(resolveDataDir(), "work-view"), (name, value, options) => {
+  stopSharedWriter = registerSharedFileWriter(join14(resolveDataDir(), "work-view"), (name, value, options) => {
     let finish;
     try {
       finish = adapter.beforeWrite(name, value, options);
@@ -28981,7 +29112,7 @@ var print = (value) => {
 `;
 };
 try {
-  if (settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === "true" && writesLedger && existsSync13(join13(resolveDataDir(), "claude-mem.db"))) openSharedWriter();
+  if (settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === "true" && writesLedger && existsSync13(join14(resolveDataDir(), "claude-mem.db"))) openSharedWriter();
   await runCli(process.argv.slice(2), { saveFocus, localDeviceId, print });
 } catch (error62) {
   console.error(error62.message);

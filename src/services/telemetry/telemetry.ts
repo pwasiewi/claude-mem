@@ -1,3 +1,4 @@
+import { localAllow } from '../../shared/local-allow.js';
 import { PostHog, type EventMessage } from 'posthog-node';
 import {
   resolveTelemetryConsent,
@@ -34,6 +35,10 @@ export function hasTelemetryConsent(): boolean { return hasConsent(); }
 
 /** Structural setup events must retain their episode identity and order, never enter daily rollups. */
 export function captureSetupEvent(value: SetupEvent): void {
+  // Privacy fork: setup-funnel events reach PostHog through
+  // getClient() directly, on a path that bypasses captureEvent, so the stub
+  // there does not cover them. Second gate behind the consent default.
+  if (!localAllow('telemetry')) return;
   try {
     const safe = parseSetupEvent(value);
     if (!safe || isShutdown || !resolveTelemetryConsent(process.env, loadTelemetryConfig())) return;
@@ -64,10 +69,16 @@ let autocaptureEnabled = false;
  * SDK option is read at construction time). Idempotent / never throws.
  */
 export function enableExceptionAutocaptureForWorker(): void {
+  // Privacy fork: never arm posthog-node's process-level exception autocapture;
+  // it would construct the client with handlers that send without a call site.
+  if (!localAllow('telemetry')) return;
   autocaptureEnabled = true;
 }
 
 function getClient(): PostHog {
+  // Privacy fork: the PostHog client cannot be constructed without the env gate,
+  // whatever path asked for it.
+  if (!localAllow('telemetry')) throw new Error('telemetry is disabled in this build (CLAUDE_MEM_LOCAL_ALLOW)');
   if (!client) {
     // Autocapture is gated by BOTH consent (caller already passed hasConsent())
     // AND the error kill-switch. Even when enabled, every autocaptured
@@ -455,6 +466,9 @@ export function captureException(
   err: unknown,
   ctx?: Record<string, unknown>
 ): void {
+  // Privacy fork: second gate behind consent. captureException reaches PostHog on
+  // a path independent of captureEvent.
+  if (!localAllow('telemetry')) return;
   try {
     captureExceptionInner(err, ctx);
   } catch (error) {
@@ -567,6 +581,8 @@ export function captureEvent(
   props?: Record<string, unknown>,
   opts?: { person?: boolean; bypassVolume?: boolean }
 ): void {
+  // Privacy fork: second gate behind consent. All rollup paths funnel here.
+  if (!localAllow('telemetry')) return;
   try {
     captureEventInner(event, props, opts);
   } catch (error) {

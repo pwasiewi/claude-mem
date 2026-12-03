@@ -1,3 +1,4 @@
+import { localAllow } from './local-allow.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -80,6 +81,9 @@ export function nextClaudeMemMessage(
   input: NormalizedHookInput, settings: MessageSettings, dataDir = resolveDataDir(), env = process.env,
   catalog: readonly ClaudeMemMessage[] = messages,
 ): ClaudeMemMessage | undefined {
+  // Privacy fork: first-party messages are promotional text placed into the
+  // agent's context with an instruction to relay it. Hard gate.
+  if (!localAllow('messages', env)) return;
   if (input.platform === 'cursor' || input.platform === 'windsurf') return;
   if (input.sessionSource !== 'startup' || input.agentId || input.agentType
       || (input.hookEventName && input.hookEventName !== 'SessionStart')) return;

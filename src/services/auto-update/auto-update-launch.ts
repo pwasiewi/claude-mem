@@ -34,6 +34,7 @@
  * real; see its comment.
  */
 
+import { localAllow } from '../../shared/local-allow.js';
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync, writeSync } from 'fs';
 import path from 'path';
 import type { ChildProcess } from 'child_process';
@@ -123,6 +124,9 @@ const MILLISECONDS_PER_SECOND = 1000;
 export const FORBID_REAL_AUTO_UPDATE_ENV = 'CLAUDE_MEM_FORBID_REAL_AUTO_UPDATE';
 
 export function assertRealAutoUpdateAllowed(whatWouldStart: string): void {
+  // Privacy fork: nothing starts an update (supervisor, installer, apply) unless
+  // the environment names `auto-update` in CLAUDE_MEM_LOCAL_ALLOW.
+  if (!localAllow('auto-update')) throw new Error(`Refusing to ${whatWouldStart}: auto-update is disabled in this build (CLAUDE_MEM_LOCAL_ALLOW)`);
   const value = process.env[FORBID_REAL_AUTO_UPDATE_ENV];
   if (value === undefined || value === '') return;
   throw new Error(`Refusing to ${whatWouldStart}: ${FORBID_REAL_AUTO_UPDATE_ENV} is set (tests/preload.ts sets it for every test run), so nothing starts a real auto-update`);

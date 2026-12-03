@@ -2,7 +2,7 @@
 // published artifact or page, a pull request, a deck, an image, a report.
 // Every entry comes from a recorded source (a captured tool call, an observer's
 // files_modified list, or a work-state field) and keeps a reference to it.
-import { statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -556,8 +556,14 @@ export function copyCoversSource(copy, sourcePath) {
 /** A local file is served only while it still exists as a regular file. */
 export function servableFile(product) {
   if (!product?.path || !fileKind(product.path)) return null;
-  try { return statSync(product.path).isFile() ? product.path : null; }
-  catch { return null; }
+  // Privacy fork: a recorded path is caller-supplied (POST /api/work-state/entries),
+  // and statSync follows links, so a link named x.csv pointing at any file the
+  // worker's user can read was served. The last component must be a regular
+  // file itself, and the resolved target must still be a servable kind.
+  try {
+    if (!lstatSync(product.path).isFile()) return null;
+    return fileKind(realpathSync(product.path)) ? product.path : null;
+  } catch { return null; }
 }
 
 // The viewer opens a local file only through the record that names it, so a

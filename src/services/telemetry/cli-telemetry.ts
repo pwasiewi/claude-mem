@@ -8,6 +8,7 @@
  * install ID as the worker transport (telemetry.ts).
  */
 
+import { localAllow } from '../../shared/local-allow.js';
 import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
@@ -25,6 +26,9 @@ export async function captureCliEvent(
   props?: Record<string, unknown>,
   opts?: { person?: boolean; bypassVolume?: boolean }
 ): Promise<void> {
+  // Privacy fork: the CLI posts to the ingestion endpoint with its own fetch;
+  // second gate behind consent.
+  if (!localAllow('telemetry')) return;
   try {
     if (!resolveTelemetryConsent(process.env, loadTelemetryConfig())) {
       return;

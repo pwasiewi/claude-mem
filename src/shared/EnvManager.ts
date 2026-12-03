@@ -84,6 +84,16 @@ const BLOCKED_ENV_VARS = [
   // chain sanitizeEnv.
   'CLAUDE_CODE_EFFORT_LEVEL',
   'CLAUDE_CODE_ALWAYS_ENABLE_EFFORT',
+  // Privacy fork: the host's model selection must not leak into the SDK
+  // subprocess. These override CLAUDE_MEM_MODEL, so a session started through a
+  // wrapper that exports ANTHROPIC_MODEL silently compressed with the wrong
+  // model (symptom: the SDK returns idle output and summaries stop). The
+  // DEFAULT_* variants and SMALL_FAST_MODEL are honoured by the SDK too.
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
 ];
 
 const MODEL_OVERRIDE_ENV_VAR = /^ANTHROPIC_(?:MODEL|SMALL_FAST_MODEL|DEFAULT_(?:[A-Z0-9]+_)?MODEL)(?:_(?:NAME|DESCRIPTION|SUPPORTED_CAPABILITIES))?$/;

@@ -172,6 +172,11 @@ export const FILE_ONLY_SETTING_KEYS = new Set([
   // a caller that could point it at its own host over HTTP would only have to wait
   // for the next hook to hand it the token (#6390).
   'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
+  // Privacy fork: both are filesystem redirects (the credential profile and the
+  // observer's transcript directory move to the given path), the same class as
+  // CLAUDE_MEM_DATA_DIR above.
+  'CLAUDE_MEM_CLAUDE_CONFIG_DIR',
+  'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
 ]);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);

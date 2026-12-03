@@ -1,3 +1,5 @@
+> **Unofficial privacy fork.** Telemetry, auto-update, promotional messages and every outbound connection are hard-gated behind two environment variables. See [FORK.md](FORK.md). Upstream: https://github.com/thedotmack/claude-mem
+
 <p align="center">
   <a href="https://cmem.ai/?utm_source=github_readme&amp;utm_campaign=holiday_cloud_sync">
     <img src="docs/public/cloud-sync-bees.gif" alt="Everybody gets Cloud Sync! Visit the Claude-Mem homepage." width="480">

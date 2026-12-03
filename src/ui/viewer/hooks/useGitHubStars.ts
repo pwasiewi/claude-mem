@@ -33,6 +33,8 @@ type FetchStarCount = (url: string, init: { signal: AbortSignal }) => Promise<Re
 /** What the last visit learned: a count and when it was read, and until when GitHub refuses this address. */
 interface KeptStarCount { count?: number; readAt?: number; limitedUntil?: number }
 
+const PRIVACY_FORK_NO_STAR_COUNT: boolean = true;
+
 const isStarCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /**
@@ -48,6 +50,8 @@ export function createStarCountReader({ fetchImpl, storage, now }: {
   const reads = new Map<string, Promise<number | null>>();
 
   const ask = async (username: string, repo: string, fetchWith: FetchStarCount): Promise<number | null> => {
+    // Privacy fork: the viewer never calls api.github.com (a browser has no env gate to read).
+    if (PRIVACY_FORK_NO_STAR_COUNT) return null;
     const storageKey = starCountStorageKey(username, repo);
     const kept = (): KeptStarCount => {
       try {

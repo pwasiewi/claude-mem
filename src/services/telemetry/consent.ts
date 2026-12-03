@@ -1,3 +1,4 @@
+import { localAllow } from '../../shared/local-allow.js';
 import { join } from 'path';
 import { mkdirSync, rmdirSync } from 'fs';
 import { randomUUID } from 'crypto';
@@ -55,6 +56,9 @@ export function explainTelemetryConsent(
   env: NodeJS.ProcessEnv,
   config: TelemetryConfig | null
 ): TelemetryConsentExplanation {
+  // Privacy fork: hard gate. Without `telemetry` in CLAUDE_MEM_LOCAL_ALLOW no
+  // env value, config file or default can grant consent.
+  if (!localAllow('telemetry', env)) return { enabled: false, source: 'env' };
   if (isDoNotTrackSet(env)) return { enabled: false, source: 'DO_NOT_TRACK' };
 
   const override = env.CLAUDE_MEM_TELEMETRY?.toLowerCase();
@@ -68,7 +72,7 @@ export function explainTelemetryConsent(
   if (config?.enabled === true) return { enabled: true, source: 'config' };
   if (config?.enabled === false) return { enabled: false, source: 'config' };
 
-  return { enabled: true, source: 'default' };
+  return { enabled: false, source: 'default' };
 }
 
 /**

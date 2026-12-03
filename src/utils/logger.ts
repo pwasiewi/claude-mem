@@ -1,4 +1,5 @@
 
+import '../shared/local-egress-guard.js';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
 import { paths } from '../shared/paths.js';
@@ -145,7 +146,7 @@ class Logger {
       const logsDir = paths.logsDir();
 
       if (!existsSync(logsDir)) {
-        mkdirSync(logsDir, { recursive: true });
+        mkdirSync(logsDir, { recursive: true, mode: 0o700 }); // privacy fork: logs hold commands and prompts
       }
 
       this.logFilePath = join(logsDir, `claude-mem-${date}.log`);
@@ -194,8 +195,8 @@ class Logger {
     if (this.logFd === null) {
       // The stat above re-opens after an external delete; recreate the logs
       // directory too, or every later line fails until the next UTC day.
-      mkdirSync(dirname(path), { recursive: true });
-      this.logFd = openSync(path, 'a');
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      this.logFd = openSync(path, 'a', 0o600);
     }
     try {
       // writeSync may accept only part of the buffer; appendFileSync looped for us.

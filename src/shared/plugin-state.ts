@@ -14,6 +14,13 @@ const PLUGIN_SETTINGS_KEY = 'claude-mem@thedotmack';
  */
 export function isPluginDisabledInClaudeSettings(): boolean {
   if (process.env.CLAUDE_MEM_QODER_HOOK === '1') return false;
+  // Privacy fork: the plugin entry stays disabled in Claude Code only to drop
+  // context injection; capture keeps running through manual hooks, so the
+  // disabled flag is ignored unless CLAUDE_MEM_RESPECT_PLUGIN_DISABLED=1.
+  // An env gate, not a bare `return false`: unreachable code loses TypeScript's
+  // control-flow narrowing (TS18046 in the catch below). bun-runner.js carries
+  // its own copy of this gate and is patched the same way.
+  if (process.env.CLAUDE_MEM_RESPECT_PLUGIN_DISABLED !== '1') return false;
   try {
     const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(claudeConfigDir, 'settings.json');

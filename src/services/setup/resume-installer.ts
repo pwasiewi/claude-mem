@@ -1,3 +1,4 @@
+import { localAllow } from '../../shared/local-allow.js';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnHidden } from '../../shared/spawn.js';
@@ -50,6 +51,10 @@ export function createSetupInstallerResumer(statePath: string, options: SetupIns
     }
   };
   return async (retry = false) => {
+    // Privacy fork: unauthenticated local routes (POST /api/setup/resume,
+    // /api/setup/install) reach this and would start the installer, which
+    // talks to the vendor's site and can open a browser. Hard gate.
+    if (!localAllow('installer')) return;
     const state = readSetupState(statePath);
     if (state.status === 'complete' || !state.install || hasActiveSetupSession(statePath)) return;
     if (launching) return launching;

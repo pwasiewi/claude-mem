@@ -137,6 +137,12 @@ function findBun() {
 }
 
 function isPluginDisabledInClaudeSettings() {
+  // Privacy fork (mirrors src/shared/plugin-state.ts): the plugin entry
+  // stays disabled in Claude Code purely to drop context injection; capture
+  // runs via manual hooks, so ignore the disabled flag unless explicitly told
+  // to respect it. This launcher has its own copy of the gate — patching
+  // plugin-state.ts alone leaves hooks dead here.
+  if (process.env.CLAUDE_MEM_RESPECT_PLUGIN_DISABLED !== '1') return false;
   try {
     const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(configDir, 'settings.json');
@@ -276,7 +282,10 @@ const spawnOptions = {
 };
 
 let spawnCmd = bunPath;
-let spawnArgs = args;
+// Privacy fork: Bun's auto-install would fetch a missing import from the npm
+// registry at run time; the worker daemons already pass this flag, the hook
+// runner did not.
+let spawnArgs = args[0] === '--no-install' ? args : ['--no-install', ...args];
 
 // Only .cmd/.bat shims need cmd.exe; a resolved bun.exe must be spawned
 // directly. Routing it through `shell: true` breaks when the environment
@@ -289,7 +298,7 @@ const needsCmdShell = IS_WINDOWS && /\.(cmd|bat)$/i.test(bunPath);
 if (needsCmdShell) {
   const quote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
   spawnOptions.shell = true;
-  spawnCmd = [bunPath, ...args].map(quote).join(' ');
+  spawnCmd = [bunPath, ...spawnArgs].map(quote).join(' ');
   spawnArgs = [];
 }
 

@@ -1,4 +1,5 @@
 
+import { localAllow } from '../../shared/local-allow.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
@@ -2842,6 +2843,18 @@ export class ChromaMcpManager {
     // Disable Chroma's anonymous telemetry — it issues background HTTP from
     // the embedding subprocess on every collection touch.
     if (!baseEnv.ANONYMIZED_TELEMETRY) baseEnv.ANONYMIZED_TELEMETRY = 'false';
+
+    // Privacy fork: the sidecar is a child process, outside the egress guard.
+    // Without `downloads` in CLAUDE_MEM_LOCAL_ALLOW, uv may not fetch packages
+    // or a Python build and the embedding stack may not fetch models: it runs
+    // from what is already cached, or fails to start (vector search then
+    // falls back to full-text).
+    if (!localAllow('downloads')) {
+      baseEnv.UV_OFFLINE = '1';
+      baseEnv.UV_PYTHON_DOWNLOADS = 'never';
+      baseEnv.HF_HUB_OFFLINE = '1';
+      baseEnv.TRANSFORMERS_OFFLINE = '1';
+    }
 
     // Force UTF-8 on the Python child's stdio. Without this, a non-UTF-8 ANSI
     // code page (e.g. cp936) makes Python encode JSON-RPC stdout in the locale

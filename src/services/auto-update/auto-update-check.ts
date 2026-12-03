@@ -21,6 +21,7 @@
  * (WorkerQuietSignals.getNewestCapturedActivityAt).
  */
 
+import { localAllow } from '../../shared/local-allow.js';
 import { accessSync, constants as fsConstants, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
@@ -1336,7 +1337,9 @@ function arePluginAutoUpdatesForced(valueInEachPlace: ReadonlyArray<string | und
  */
 export function parseAutoUpdateSwitch(configuredValue: unknown): 'on' | 'off' | 'unrecognised' {
   const normalized = settingText(configuredValue).toLowerCase();
-  if (normalized === 'true') return 'on';
+  // Privacy fork: hard gate. A saved or exported "true" is not enough; the
+  // environment must also name `auto-update` in CLAUDE_MEM_LOCAL_ALLOW.
+  if (normalized === 'true') return localAllow('auto-update') ? 'on' : 'off';
   if (normalized === 'false') return 'off';
   return 'unrecognised';
 }

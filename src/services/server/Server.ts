@@ -1,5 +1,5 @@
 
-import express, { Request, Response, Application } from 'express';
+import express, { Request, Response, Application, NextFunction } from 'express';
 import http from 'http';
 import * as fs from 'fs';
 import path from 'path';
@@ -235,6 +235,22 @@ function probeDependencies(
       recordedAtMs: status.recordedAtMs,
     })),
   };
+}
+
+/**
+ * Privacy fork: requireLocalhost checks the peer address only, and the CORS
+ * layer admits every http://localhost:* page, so a page served from another
+ * local port could stop or restart the worker with a body-less POST. A request
+ * that carries an Origin must come from the worker's own page; requests
+ * without one (the CLI, hooks) are unchanged.
+ */
+function refuseForeignPageOrigin(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || origin === '') { next(); return; }
+  let originHost = '';
+  try { originHost = new URL(origin).host; } catch { /* not a URL: refused below */ }
+  if (originHost !== '' && originHost === req.headers.host) { next(); return; }
+  res.status(403).json({ error: 'Forbidden', message: 'Admin routes accept the worker\'s own page only' });
 }
 
 export class Server {
@@ -609,7 +625,7 @@ export class Server {
       res.json({ content: [{ type: 'text', text: sectionText }] });
     });
 
-    this.app.post('/api/admin/restart', requireLocalhost, async (_req: Request, res: Response) => {
+    this.app.post('/api/admin/restart', requireLocalhost, refuseForeignPageOrigin, async (_req: Request, res: Response) => {
       const isWindowsManaged = process.platform === 'win32' &&
         process.env.CLAUDE_MEM_MANAGED === 'true' &&
         process.send;
@@ -623,7 +639,7 @@ export class Server {
       }
     });
 
-    this.app.post('/api/admin/shutdown', requireLocalhost, async (req: Request, res: Response) => {
+    this.app.post('/api/admin/shutdown', requireLocalhost, refuseForeignPageOrigin, async (req: Request, res: Response) => {
       // Closed-enum mapping for worker_stopped telemetry: only the exact
       // 'restart' tag (set by the CLI restart path) upgrades the reason;
       // anything else stays 'stop'.
