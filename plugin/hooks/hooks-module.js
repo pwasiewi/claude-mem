@@ -280,8 +280,16 @@ function settingsTarget(document) {
   return classifySettingsDocument(document) === "nested" ? document.env : document;
 }
 
+// src/shared/local-allow.ts
+function localAllow(feature, env = process.env) {
+  const raw = env.CLAUDE_MEM_LOCAL_ALLOW;
+  if (!raw) return false;
+  return raw.toLowerCase().split(/[\s,]+/).includes(feature);
+}
+
 // src/shared/work-state-setting.ts
 function isWorkStateEnabled(value) {
+  if (!localAllow("agent-rules")) return false;
   return String(value ?? "").trim().toLowerCase() !== "false";
 }
 

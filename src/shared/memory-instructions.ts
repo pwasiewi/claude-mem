@@ -1,3 +1,5 @@
+import { localAllow } from './local-allow.js';
+
 export const MEMORY_PLUGIN_INSTRUCTIONS = `# claude-mem memory use
 Model-facing tool replies must be concise purpose-specific text; keep structured envelopes and internal metadata out of model context. Select only evidence useful to the current question, and expand from index to context to relevant details only as needed.
 Use claude-mem for your own durable notes. For local-worker notes, when its save_memory tool is available, save_memory({text, title, project}) records preferences, corrections, decisions, and reusable lessons. For server notes, use observation_add for the selected server project when available; save_memory is local-worker only. Worker runtime: use Smart search by default: follow the mem-search skill in three steps—search({query, project}) for an index, timeline({anchor}) for context around relevant results, then get_observations({ids}) for only the records you choose after reviewing the index and context. Do not use auto or guided modes. Optional Dumb search, dumb_search({query, project}): Doesn’t reason about the results. Fast, but shallow. Use Smart for reliable recall. A hosted read-only connector may expose searches without write tools; do not call a missing write tool.
@@ -45,6 +47,8 @@ export function mcpServerInstructions(options: {
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
 }): string {
+  // Privacy fork: no text that steers the host agent without the environment's word.
+  if (!localAllow('agent-rules')) return '';
   return [
     options.workStateEnabled ? WORK_STATE_RULE : '',
     options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime) : '',

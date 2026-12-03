@@ -22,6 +22,7 @@ import { resolveRuntimeContext } from '../services/hooks/runtime-selector.js';
 import { getProjectContext } from '../utils/project-name.js';
 import { fileKind, isWorkProductField } from '../services/work-view/work-product.mjs';
 import type { NormalizedHookInput } from './types.js';
+import { localAllow } from '../shared/local-allow.js';
 
 /**
  * Deliverables capture: at Stop, copy what the turn made for a person into
@@ -56,6 +57,8 @@ const GIT_TIMEOUT_MS = 5_000;
 const MAX_TITLE = 140;
 
 export function isDeliverablesCaptureEnabled(value: string | undefined): boolean {
+  // Privacy fork: off unless the environment names deliverables.
+  if (!localAllow('deliverables')) return false;
   return String(value ?? '').trim().toLowerCase() !== 'false';
 }
 
