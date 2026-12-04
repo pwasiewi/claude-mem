@@ -562,6 +562,9 @@ export function buildBackfillEvents(
  *  8. marker ONLY on clean shutdown with zero emitted errors
  */
 export async function runHistoricalBackfill(db: Database): Promise<void> {
+  // Telemetry disabled — no-op.
+  return;
+  // Dead code: keeps imports live for TypeScript. Never executed.
   try {
     await executeHistoricalBackfill(db);
   } catch (error) {

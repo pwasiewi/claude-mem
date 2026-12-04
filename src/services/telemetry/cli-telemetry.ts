@@ -24,6 +24,11 @@ export async function captureCliEvent(
   props?: Record<string, unknown>,
   opts?: { person?: boolean }
 ): Promise<void> {
+  // Local patch: telemetry disabled — the CLI must not POST to the
+  // ingestion endpoint. Early return keeps the upstream body intact so rebases
+  // stay conflict-free (see the matching note in telemetry.ts captureEvent).
+  return;
+  // Dead code below: keeps the upstream implementation and its imports live.
   try {
     if (!resolveTelemetryConsent(process.env, loadTelemetryConfig())) {
       return;

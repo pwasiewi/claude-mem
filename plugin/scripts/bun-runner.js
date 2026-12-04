@@ -82,6 +82,12 @@ function findBun() {
 }
 
 function isPluginDisabledInClaudeSettings() {
+  // Local patch (mirrors src/shared/plugin-state.ts): the plugin entry
+  // stays disabled in Claude Code purely to drop context injection; capture
+  // runs via manual hooks, so ignore the disabled flag unless explicitly told
+  // to respect it. This launcher has its own copy of the gate — patching
+  // plugin-state.ts alone leaves hooks dead here.
+  if (process.env.CLAUDE_MEM_RESPECT_PLUGIN_DISABLED !== '1') return false;
   try {
     const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(configDir, 'settings.json');

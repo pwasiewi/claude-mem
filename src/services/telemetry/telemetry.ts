@@ -393,6 +393,14 @@ export function captureException(
   err: unknown,
   ctx?: Record<string, unknown>
 ): void {
+  // Local patch: telemetry disabled. captureException reaches PostHog on a
+  // path INDEPENDENT of captureEvent (its own consent + error kill-switch check
+  // lives inside captureExceptionInner), so stubbing captureEvent alone would
+  // still leak redacted exception text if the consent default were ever flipped
+  // back. Defense in depth — the consent default in consent.ts is the primary
+  // gate, this is the second.
+  return;
+  // Dead code below: keeps the upstream implementation and its imports live.
   try {
     captureExceptionInner(err, ctx);
   } catch (error) {
@@ -491,6 +499,13 @@ export function captureEvent(
   props?: Record<string, unknown>,
   opts?: { person?: boolean }
 ): void {
+  // Local patch: telemetry disabled — no network egress, no PostHog client.
+  // Early return instead of deleting the body so the upstream implementation stays
+  // intact and future rebases keep applying cleanly (the previous patch replaced
+  // the whole function and conflicted on every refactor). All high-volume rollup
+  // paths (buffer.ts observer_turn_rollup / context_injected_rollup) funnel here.
+  return;
+  // Dead code below: keeps the upstream implementation and its imports live.
   try {
     captureEventInner(event, props, opts);
   } catch (error) {
