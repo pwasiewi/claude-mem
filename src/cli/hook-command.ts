@@ -36,6 +36,7 @@ import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../shared/observer-capture.js';
 import { isPluginDisabledInCodexConfig } from '../shared/plugin-state.js';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../shared/platform-source.js';
+import { localAllow } from '../shared/local-allow.js';
 
 export interface HookCommandOptions {
   skipExit?: boolean;
@@ -51,6 +52,19 @@ export interface HookCommandOptions {
  * JSON output" (issue #2972). Attaching the minimal valid payload keeps the
  * no-op harmless everywhere else too.
  */
+/**
+ * Privacy fork: without the `context` feature a hook hands nothing back to the
+ * host agent. Whatever the handler built (the session-start timeline, prior
+ * observations attached to a Read, the full-file Read denial, rewritten tool
+ * input, a block decision, a message) is replaced by the no-op result here,
+ * at the single place results are emitted. Capture is unaffected: handlers
+ * have already sent their events to the worker.
+ */
+export function withoutAgentContext(event: string, result: HookResult, env: NodeJS.ProcessEnv = process.env): HookResult {
+  if (localAllow('context', env)) return result;
+  return buildNoOpResult(event);
+}
+
 export function buildNoOpResult(event: string): HookResult {
   const result: HookResult = { continue: true, suppressOutput: true };
   if (event === 'context') {
@@ -86,18 +100,21 @@ async function executeHookPipeline(
   adapter: ReturnType<typeof getPlatformAdapter>,
   handler: ReturnType<typeof getEventHandler>,
   platform: string,
+  event: string,
   options: HookCommandOptions
 ): Promise<number> {
   const rawInput = await readJsonFromStdin({ safetyTimeoutMs: options.stdinSafetyTimeoutMs });
   const input = adapter.normalizeInput(rawInput);
   input.platform = hookHostPlatform(platform);
-  const result = await handler.execute(input);
+  const handlerResult = await handler.execute(input);
+  const result = withoutAgentContext(event, handlerResult);
 
   // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
   emitModelContext(adapter, result);
   // Await the write before the handoff wait: a pipe closed meanwhile must reach the
   // HookStdoutError path, not become an unhandled rejection.
   await waitForModelContext();
+  // Gated, the no-op result carries no exit code: the hook exits 0 and nothing reaches the agent.
   const exitCode = result.exitCode ?? HOOK_EXIT_CODES.SUCCESS;
   // A write hook spooled its event and started a nudge to the worker; let it
   // land (≤ 250 ms) so the drain starts now — process.exit would kill it.
@@ -156,7 +173,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   const handler = getEventHandler(event);
 
   try {
-    return await executeHookPipeline(adapter, handler, platform, options);
+    return await executeHookPipeline(adapter, handler, platform, event, options);
   } catch (error) {
     // A closed or failed stdout pipe cannot accept a replacement envelope.
     // Preserve the delivery failure instead of reporting success or double-emitting.

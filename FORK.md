@@ -14,7 +14,7 @@ file, a config file or an HTTP request to the local worker cannot open any of th
 | Environment variable | Meaning |
 |---|---|
 | `CLAUDE_MEM_LOCAL_EGRESS_HOSTS` | Hosts the process may connect to besides this machine. Comma or space separated; an entry is an exact host or `.suffix` for a domain and its subdomains; `*` removes the guard. Empty or unset: loopback only. |
-| `CLAUDE_MEM_LOCAL_ALLOW` | Features that may run: `telemetry`, `auto-update`, `messages`, `downloads`, `installer`, `server-api`, `agent-rules`, `deliverables`. Empty or unset: none. |
+| `CLAUDE_MEM_LOCAL_ALLOW` | Features that may run: `telemetry`, `auto-update`, `messages`, `downloads`, `installer`, `server-api`, `agent-rules`, `context`, `deliverables`. Empty or unset: none. |
 
 Examples:
 
@@ -49,6 +49,7 @@ providers, the model catalogue fetch, the tree-sitter download, Telegram, Notion
 | `installer` | the worker does not start the installer in resume mode (`setup/resume-installer.ts`) |
 | `server-api` | the worker does not mount the server runtime's `/api/auth/*`, `/v1/*` and `/healthz` routes (`server/auth/BetterAuthRoutes.ts`, `server/routes/v1/ServerV1Routes.ts`); the server runtime (`CLAUDE_MEM_RUNTIME=server-beta`) needs this feature named |
 | `agent-rules` | the MCP server sends no `instructions` to the host agent (`shared/memory-instructions.ts` `mcpServerInstructions`; upstream tells the agent to use `work_state_write` instead of its own to-do tool and `save_memory` for notes); work state is off: no `work_state_*` tools, no work-state section (`shared/work-state-setting.ts`) |
+| `context` | a hook hands nothing back to the host agent: no session-start timeline, no prior observations attached to a `Read`, no denial of a full-file `Read`, no rewritten tool input, no block decision or message. Replaced by the no-op result at the one place results are emitted (`cli/hook-command.ts` `withoutAgentContext`); capture is unaffected |
 | `deliverables` | the Stop hook does not copy files the agent wrote into `<data dir>/deliverables/<project>/` (`cli/deliverables-capture.ts`) |
 
 **Removed outright:** the viewer's GitHub star-count request (`ui/viewer/hooks/useGitHubStars.ts`).
