@@ -371,6 +371,10 @@ if (!ROOT) process.exit(0);
 const missingDependencies = ensurePluginDependencies(ROOT);
 
 function emitUpgradeHint(message) {
+  // Privacy fork: the hint sends the reader to the upstream installer (`npx claude-mem@latest
+  // install`), which this fork must not run. It is shown only when the environment names
+  // `installer` in CLAUDE_MEM_LOCAL_ALLOW. A packaged install carries no plugin node_modules by design.
+  if (!String(process.env.CLAUDE_MEM_LOCAL_ALLOW || '').toLowerCase().split(/[\s,]+/).includes('installer')) return;
   if (process.env.CLAUDE_MEM_CODEX_HOOK === '1') {
     console.log(JSON.stringify({
       hookSpecificOutput: {

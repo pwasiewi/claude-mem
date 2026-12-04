@@ -46,7 +46,7 @@ providers, the model catalogue fetch, the tree-sitter download, Telegram, Notion
 | `auto-update` | the setting parses as off (`auto-update-check.ts` `parseAutoUpdateSwitch`); nothing may start a supervisor, installer or apply (`auto-update-launch.ts` `assertRealAutoUpdateAllowed`); the setting's default is `false` |
 | `messages` | `nextClaudeMemMessage` returns nothing: no promotional text enters the agent's context |
 | `downloads` | the Chroma sidecar runs with `UV_OFFLINE=1`, `UV_PYTHON_DOWNLOADS=never`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`; the setup hook does not run `bun install` (`plugin/scripts/version-check.js`); the hook runner passes `--no-install` to Bun (`plugin/scripts/bun-runner.js`) |
-| `installer` | the worker does not start the installer in resume mode (`setup/resume-installer.ts`) |
+| `installer` | the worker does not start the installer in resume mode (`setup/resume-installer.ts`); the setup hook does not print the hint to run `npx claude-mem@latest install` (`plugin/scripts/version-check.js`) |
 | `server-api` | the worker does not mount the server runtime's `/api/auth/*`, `/v1/*` and `/healthz` routes (`server/auth/BetterAuthRoutes.ts`, `server/routes/v1/ServerV1Routes.ts`); the server runtime (`CLAUDE_MEM_RUNTIME=server-beta`) needs this feature named |
 | `agent-rules` | the MCP server sends no `instructions` to the host agent (`shared/memory-instructions.ts` `mcpServerInstructions`; upstream tells the agent to use `work_state_write` instead of its own to-do tool and `save_memory` for notes); work state is off: no `work_state_*` tools, no work-state section (`shared/work-state-setting.ts`) |
 | `context` | a hook hands nothing back to the host agent: no session-start timeline, no prior observations attached to a `Read`, no denial of a full-file `Read`, no rewritten tool input, no block decision or message. Replaced by the no-op result at the one place results are emitted (`cli/hook-command.ts` `withoutAgentContext`); capture is unaffected |
@@ -90,6 +90,14 @@ off (no context injection) and hooks configured by hand.
   and logged as captured.
 - Not reviewed: the server runtime under `src/server` beyond the auth and `/v1` files the worker
   includes, the iMessage/Photon observers, and the integration packages outside `src/`.
+
+## Installing without the upstream installer
+
+The committed `plugin/` directory is the whole runtime: the worker, the hooks and the MCP server
+start from it with `node` and `bun` on the PATH and no `node_modules` (the tree-sitter tools
+`smart_search`, `smart_outline` and `smart_unfold` then report missing grammars). It may be
+installed read-only; everything written goes to the data directory. Releases of this fork attach
+that directory as `claude-mem-fork-<commit>.tar.gz`.
 
 ## Building
 
